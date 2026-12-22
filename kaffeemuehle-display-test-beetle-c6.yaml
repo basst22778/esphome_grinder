@@ -1,0 +1,54 @@
+# Nur Displaytest: Shooter und Tetris laufen abwechselnd.
+# Die Mühle wird hier bewusst noch NICHT geschaltet.
+esphome:
+  name: kaffeemuehle-test
+  friendly_name: Kaffeemühle Test
+
+esp32:
+  variant: esp32c6
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+logger:
+api:
+ota:
+  - platform: esphome
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [tm1640]
+
+display:
+  - platform: tm1640
+    id: matrix
+    clk_pin: GPIO6        # an D5 des Matrix-Shields
+    din_pin: GPIO7        # an D7 des Matrix-Shields
+    intensity: 7          # 0 bis 7
+    rotation: 0           # steht die Anzeige auf dem Kopf: 180
+    flip_x: true          # Anzeige horizontal spiegeln
+    update_interval: 50ms
+    lambda: |-
+      const float zeit = 8.5f;                  // Mahldauer in Sekunden
+      const uint32_t runde = millis() / 12000;
+      const float s = (millis() % 12000) / 1000.0f;
+      const float rest = 1.5f + zeit - s;
+      const bool shooter = runde % 2 == 0;      // gerade = Shooter, ungerade = Tetris
+      if (s < 1.5f) {
+        it.seconds(zeit);
+      } else if (rest > 0.0f) {
+        if (shooter) {
+          it.shooter(rest, zeit, runde / 2);
+        } else {
+          it.tetris(rest, zeit, runde / 2);
+        }
+      } else if (shooter) {
+        it.cup(millis() / 300);
+      } else {
+        it.tetris_clear(-rest);
+      }

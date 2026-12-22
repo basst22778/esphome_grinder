@@ -1,0 +1,195 @@
+# Kaffeemühle: Taster, Taster-LEDs, Anzeige und SSR. SCHALTET DIE MÜHLE.
+# Bedienung: siehe Kopf von bedienung.h
+# Sicherheit: SSR nach dem Start immer aus, höchstens 15 s am Stück (zweimal begrenzt:
+# in bedienung.h und unabhängig davon hier im Takt). Der Hauptschalter der Mühle bleibt in Reihe.
+substitutions:
+  # Links und rechts aus Sicht des Nutzers, Taster vorn, Matrix dahinter
+  pin_taster_links: GPIO21
+  pin_taster_rechts: GPIO22
+  pin_led_links: GPIO19     # über Vorwiderstand
+  pin_led_rechts: GPIO20    # über Vorwiderstand
+  pin_ssr: GPIO23           # direkt an SSR +, SSR - an GND. HIGH = Mühle läuft
+
+esphome:
+  name: kaffeemuehle
+  friendly_name: Kaffeemühle
+  includes:
+    - bedienung.h
+  on_boot:
+    - priority: 800         # so früh wie möglich: SSR aus
+      then:
+        - output.turn_off: ssr
+    - priority: -100        # gespeicherte Zeiten sind dann geladen
+      then:
+        - lambda: |-
+            bedienung.zeit_setzen(Bedienung::LINKS, id(zeit_einfach));
+            bedienung.zeit_setzen(Bedienung::RECHTS, id(zeit_doppelt));
+
+esp32:
+  variant: esp32c6
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+
+logger:
+api:
+  reboot_timeout: 0s        # ohne Home Assistant nicht alle 15 min neu starten
+ota:
+  - platform: esphome
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s        # Taster sollen auch ohne WLAN funktionieren
+
+preferences:
+  flash_write_interval: 1s  # geschrieben wird nur bei geänderten Werten
+
+external_components:
+  - source:
+      type: local
+      path: components
+    components: [tm1640]
+
+globals:
+  # Mahlzeiten in Zehntelsekunden, bleiben nach dem Ausschalten erhalten
+  - id: zeit_einfach
+    type: int
+    restore_value: true
+    initial_value: "85"
+  - id: zeit_doppelt
+    type: int
+    restore_value: true
+    initial_value: "150"
+
+binary_sensor:
+  - platform: gpio
+    id: taster_links
+    pin:
+      number: ${pin_taster_links}
+      mode:
+        input: true
+        pullup: true
+      inverted: true        # Taster schaltet nach GND
+    filters:
+      - delayed_on_off: 20ms
+    on_press:
+      - lambda: bedienung.gedrueckt(Bedienung::LINKS, millis());
+    on_release:
+      - lambda: bedienung.losgelassen(Bedienung::LINKS, millis());
+  - platform: gpio
+    id: taster_rechts
+    pin:
+      number: ${pin_taster_rechts}
+      mode:
+        input: true
+        pullup: true
+      inverted: true
+    filters:
+      - delayed_on_off: 20ms
+    on_press:
+      - lambda: bedienung.gedrueckt(Bedienung::RECHTS, millis());
+    on_release:
+      - lambda: bedienung.losgelassen(Bedienung::RECHTS, millis());
+
+output:
+  - platform: gpio
+    id: ssr
+    pin:
+      number: ${pin_ssr}
+      drive_strength: 40mA  # höchste Stufe, damit möglichst viel Spannung am SSR ankommt
+  - platform: ledc
+    id: led_links
+    pin: ${pin_led_links}
+    frequency: 1000Hz
+  - platform: ledc
+    id: led_rechts
+    pin: ${pin_led_rechts}
+    frequency: 1000Hz
+
+interval:
+  - interval: 10ms
+    then:
+      - lambda: |-
+          auto &b = bedienung;  // aus bedienung.h
+          const uint32_t jetzt = millis();
+          b.takt(jetzt);
+
+          if (b.speichern_faellig()) {
+            id(zeit_einfach) = b.zeit_zehntel(Bedienung::LINKS);
+            id(zeit_doppelt) = b.zeit_zehntel(Bedienung::RECHTS);
+            ESP_LOGI("muehle", "Gespeichert: einfach %.1f s, doppelt %.1f s", id(zeit_einfach) / 10.0f,
+                     id(zeit_doppelt) / 10.0f);
+          }
+
+          // SSR folgt mahlt(). Zusätzlich unabhängige Grenze: nach 15,2 s am Stück immer aus.
+          static bool lief = false;
+          static uint32_t an_seit = 0;
+          static bool gesperrt = false;   // bleibt aus, bis mahlt() selbst endet
+          if (!b.mahlt())
+            gesperrt = false;
+          if (lief && jetzt - an_seit > 15200 && !gesperrt) {
+            gesperrt = true;
+            ESP_LOGE("muehle", "Notabschaltung: SSR länger als 15 s an");
+          }
+          const bool soll = b.mahlt() && !gesperrt;
+          if (soll != lief) {
+            lief = soll;
+            if (lief) {
+              an_seit = jetzt;
+              id(ssr).turn_on();
+              ESP_LOGI("muehle", "Mahlen AN, %s, %.1f s", b.bezug() ? "doppelt" : "einfach", b.gesamt());
+            } else {
+              id(ssr).turn_off();
+              ESP_LOGI("muehle", "Mahlen AUS, %s",
+                       b.zustand() == Bedienung::GESTOPPT ? "von Hand gestoppt" : "Zeit abgelaufen");
+            }
+          }
+
+          static float alt_links = -1.0f, alt_rechts = -1.0f;
+          const float links = b.led(Bedienung::LINKS, jetzt), rechts = b.led(Bedienung::RECHTS, jetzt);
+          if (links != alt_links) {
+            alt_links = links;
+            id(led_links).set_level(links);
+          }
+          if (rechts != alt_rechts) {
+            alt_rechts = rechts;
+            id(led_rechts).set_level(rechts);
+          }
+
+display:
+  - platform: tm1640
+    id: matrix
+    clk_pin: GPIO6          # an D5 des Matrix-Shields
+    din_pin: GPIO7          # an D7 des Matrix-Shields
+    intensity: 7            # 0 bis 7
+    rotation: 0
+    flip_x: true
+    update_interval: 50ms
+    lambda: |-
+      auto &b = bedienung;
+      const uint32_t jetzt = millis();
+      const bool doppelt = b.bezug() == Bedienung::RECHTS;
+      switch (b.zustand()) {
+        case Bedienung::MAHLT:        // einfach = Tetris, doppelt = Shooter
+          if (doppelt) {
+            it.shooter(b.rest(jetzt), b.gesamt(), b.spiel());
+          } else {
+            it.tetris(b.rest(jetzt), b.gesamt(), b.spiel());
+          }
+          break;
+        case Bedienung::FERTIG:
+          if (doppelt) {
+            it.cup(jetzt / 300);
+          } else {
+            it.tetris_clear(b.seit(jetzt));
+          }
+          break;
+        case Bedienung::GESTOPPT:     // Restzeit
+          it.seconds(b.rest_beim_stopp());
+          break;
+        case Bedienung::EINSTELLEN:
+          it.seconds(b.gesamt());
+          break;
+        case Bedienung::BEREIT:       // Matrix dunkel, beide Taster glimmen
+          break;
+      }
