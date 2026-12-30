@@ -299,7 +299,7 @@ display:
           }
           break;
         }
-        case Bedienung::BEREIT: {     // Icon 1 oder 2 Tassen atmet, nach dem Wechsel kurz als Ziffer
+        case Bedienung::BEREIT: {     // Icon 1 oder 2 Tassen, nach dem Wechsel kurz als Ziffer
           const bool zwei = b.auswahl() == Bedienung::ZWEI;
           // Icons von Sebastian: ein Byte pro Zeile von oben, Bit 7 = linke Spalte
           static const uint8_t TASSE[2][8] = {
@@ -313,18 +313,14 @@ display:
           };
           const float lang = b.lang_fortschritt(jetzt);
           if (lang >= 0.0f) {           // rechts gehalten: Balken füllt sich, voll = Zeitmenü
-            bloecke();                  // volle Helligkeit, kein Atmen
+            bloecke();
             const int n = 1 + (int) (lang * 8.0f);
             for (int x = 0; x < n && x < 8; x++)
               it.draw_pixel_at(x, 7, display::COLOR_ON);
           } else if (b.auswahl_anzeigen()) {
             it.digit(3, 1, b.auswahl() + 1);
           } else {
-            it.bereit(jetzt / 5 * 2);   // nur für die atmende Helligkeit, Periode 10 s
-            for (int y = 3; y <= 4; y++)  // den Block von bereit() wieder löschen
-              for (int x = 3; x <= 4; x++)
-                it.draw_pixel_at(x, y, display::COLOR_OFF);
-            bloecke();
+            bloecke();                  // ruhig, ohne Atmen
           }
           break;
         }
