@@ -1,5 +1,6 @@
 # Kaffeemühle: Taster, Taster-LEDs, Anzeige und SSR. SCHALTET DIE MÜHLE.
-# Bedienung: siehe Kopf von components/bedienung/bedienung.h
+# Bedienung: links Start/Stopp, rechts kurz 1/2 Tassen, rechts 3 s Zeit einstellen.
+# Details im Kopf von components/bedienung/bedienung.h
 # Sicherheit: SSR nach dem Start immer aus, höchstens 15 s am Stück (zweimal begrenzt:
 # in components/bedienung/bedienung.h und unabhängig davon hier im Takt). Der Hauptschalter der Mühle bleibt in Reihe.
 substitutions:
@@ -20,10 +21,10 @@ esphome:
     - priority: -100        # gespeicherte Zeiten sind dann geladen
       then:
         - lambda: |-
-            bedienung.zeit_setzen(Bedienung::LINKS, id(zeit_einfach));
-            bedienung.zeit_setzen(Bedienung::RECHTS, id(zeit_doppelt));
-            id(zahl_einfach).publish_state(bedienung.zeit_zehntel(Bedienung::LINKS) / 10.0f);
-            id(zahl_doppelt).publish_state(bedienung.zeit_zehntel(Bedienung::RECHTS) / 10.0f);
+            bedienung.zeit_setzen(Bedienung::EINE, id(zeit_einfach));
+            bedienung.zeit_setzen(Bedienung::ZWEI, id(zeit_doppelt));
+            id(zahl_einfach).publish_state(bedienung.zeit_zehntel(Bedienung::EINE) / 10.0f);
+            id(zahl_doppelt).publish_state(bedienung.zeit_zehntel(Bedienung::ZWEI) / 10.0f);
 
 esp32:
   variant: esp32c6
@@ -117,7 +118,7 @@ button:
           if (bedienung.mahlt()) {
             bedienung.stoppen(millis());
           } else {
-            bedienung.starten(Bedienung::LINKS, millis());
+            bedienung.starten(Bedienung::EINE, millis());
           }
   - platform: template
     name: "Doppelter Bezug"
@@ -128,7 +129,7 @@ button:
           if (bedienung.mahlt()) {
             bedienung.stoppen(millis());
           } else {
-            bedienung.starten(Bedienung::RECHTS, millis());
+            bedienung.starten(Bedienung::ZWEI, millis());
           }
   - platform: template
     name: "Stopp"
@@ -149,8 +150,8 @@ number:
     optimistic: true        # Wert aus Home Assistant gilt sofort, gesendet wird nur bei Änderung
     set_action:
       - lambda: |-
-          bedienung.zeit_setzen(Bedienung::LINKS, (int) lroundf(x * 10.0f));
-          id(zeit_einfach) = bedienung.zeit_zehntel(Bedienung::LINKS);
+          bedienung.zeit_setzen(Bedienung::EINE, (int) lroundf(x * 10.0f));
+          id(zeit_einfach) = bedienung.zeit_zehntel(Bedienung::EINE);
   - platform: template
     id: zahl_doppelt
     name: "Zeit doppelt"
@@ -163,8 +164,8 @@ number:
     optimistic: true        # Wert aus Home Assistant gilt sofort, gesendet wird nur bei Änderung
     set_action:
       - lambda: |-
-          bedienung.zeit_setzen(Bedienung::RECHTS, (int) lroundf(x * 10.0f));
-          id(zeit_doppelt) = bedienung.zeit_zehntel(Bedienung::RECHTS);
+          bedienung.zeit_setzen(Bedienung::ZWEI, (int) lroundf(x * 10.0f));
+          id(zeit_doppelt) = bedienung.zeit_zehntel(Bedienung::ZWEI);
 
 text_sensor:
   - platform: template
@@ -197,8 +198,8 @@ interval:
           b.takt(jetzt);
 
           if (b.speichern_faellig()) {
-            id(zeit_einfach) = b.zeit_zehntel(Bedienung::LINKS);
-            id(zeit_doppelt) = b.zeit_zehntel(Bedienung::RECHTS);
+            id(zeit_einfach) = b.zeit_zehntel(Bedienung::EINE);
+            id(zeit_doppelt) = b.zeit_zehntel(Bedienung::ZWEI);
             id(zahl_einfach).publish_state(id(zeit_einfach) / 10.0f);
             id(zahl_doppelt).publish_state(id(zeit_doppelt) / 10.0f);
             ESP_LOGI("muehle", "Gespeichert: einfach %.1f s, doppelt %.1f s", id(zeit_einfach) / 10.0f,
@@ -233,7 +234,7 @@ interval:
 
           // Zustand für Home Assistant, nur bei Änderung senden
           static int alt_zustand = -1;
-          const int zustand = b.zustand() * 2 + b.bezug();
+          const int zustand = b.zustand() * 4 + b.bezug() * 2 + b.auswahl();
           if (zustand != alt_zustand) {
             alt_zustand = zustand;
             const char *text = "bereit";
@@ -241,8 +242,8 @@ interval:
               case Bedienung::MAHLT: text = b.bezug() ? "mahlt doppelt" : "mahlt einfach"; break;
               case Bedienung::FERTIG: text = "fertig"; break;
               case Bedienung::GESTOPPT: text = "gestoppt"; break;
-              case Bedienung::EINSTELLEN: text = "Zeit einstellen"; break;
-              default: break;
+              case Bedienung::EINSTELLEN: text = b.bezug() ? "Zeit einstellen, 2 Tassen" : "Zeit einstellen, 1 Tasse"; break;
+              default: text = b.auswahl() ? "bereit, 2 Tassen" : "bereit, 1 Tasse"; break;
             }
             id(zustand_text).publish_state(text);
           }
@@ -282,7 +283,19 @@ display:
         case Bedienung::EINSTELLEN:
           it.seconds(b.gesamt());
           break;
-        case Bedienung::BEREIT:       // Mitte atmet, beide Taster glimmen
-          it.bereit(jetzt);
+        case Bedienung::BEREIT:       // Auswahl: nach dem Wechsel kurz als Ziffer, sonst atmende Blöcke
+          if (b.auswahl_anzeigen()) {
+            it.digit(3, 1, b.auswahl() + 1);
+          } else {
+            it.bereit(jetzt);           // 2x2 in der Mitte, setzt die atmende Helligkeit
+            if (b.auswahl() == Bedienung::ZWEI) {  // 2 Tassen: zwei Blöcke statt einem
+              for (int y = 3; y <= 4; y++) {
+                for (int x = 3; x <= 4; x++)
+                  it.draw_pixel_at(x, y, display::COLOR_OFF);
+                for (int x : {1, 2, 5, 6})
+                  it.draw_pixel_at(x, y, display::COLOR_ON);
+              }
+            }
+          }
           break;
       }

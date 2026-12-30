@@ -1,10 +1,13 @@
 // Bedienlogik der Kaffeemühle: zwei Taster, keine Abhängigkeit von ESPHome.
 // Schaltet selbst nichts. mahlt() sagt nur, ob gemahlen werden soll.
 //
-// Bereit:      kurz drücken = mahlen (links einfach, rechts doppelt), lang drücken = Zeit einstellen
-// Mahlt:       jeder Druck stoppt sofort
-// Einstellen:  links kürzer, rechts länger, gedrückt halten = durchlaufen
-//              nach 3 s ohne Eingabe wird gespeichert
+// Bereit:      links          = Start mit der gewählten Menge
+//              rechts kurz    = Auswahl 1 Tasse / 2 Tassen wechseln
+//              rechts 3 s     = Zeit der gewählten Menge einstellen
+// Mahlt:       links stoppt, rechts stoppt ebenfalls (Sicherheit: jeder Druck stoppt)
+// Einstellen:  links kürzer, rechts länger in 0,1-s-Schritten,
+//              gedrückt halten = 10 Schritte pro Sekunde,
+//              nach 5 s ohne Eingabe wird gespeichert, zurück zu Bereit
 #pragma once
 #include <cstdint>
 
@@ -12,19 +15,21 @@ class Bedienung {
  public:
   enum Zustand : uint8_t { BEREIT, MAHLT, FERTIG, GESTOPPT, EINSTELLEN };
   enum Taste : uint8_t { LINKS = 0, RECHTS = 1 };
+  enum Menge : uint8_t { EINE = 0, ZWEI = 1 };  // gleiche Werte wie früher LINKS/RECHTS
 
-  static constexpr uint32_t LANG_MS = 1000;        // ab hier gilt ein Druck als lang
+  static constexpr uint32_t LANG_MS = 3000;        // rechts so lange halten = Zeit einstellen
   static constexpr uint32_t SPERRE_MS = 500;       // nach dem Mahlen: zu spätes Stoppen startet nicht neu
   static constexpr uint32_t FERTIG_MS = 500;       // Zustand fertig, Matrix dabei schon dunkel
   static constexpr uint32_t GESTOPPT_MS = 1500;    // Dauer der Restzeitanzeige nach Abbruch
-  static constexpr uint32_t SPEICHERN_MS = 3000;   // Einstellen endet nach dieser Pause
+  static constexpr uint32_t AUSWAHL_MS = 1000;     // so lange zeigt die Matrix 1 oder 2 nach dem Wechsel
+  static constexpr uint32_t SPEICHERN_MS = 5000;   // Einstellen endet nach dieser Pause
   static constexpr uint32_t HALTEN_MS = 500;       // Durchlauf beginnt
-  static constexpr uint32_t SCHRITT_MS = 100;      // Tempo des Durchlaufs
+  static constexpr uint32_t SCHRITT_MS = 100;      // 10 Schritte pro Sekunde
   static constexpr int MIN_ZEHNTEL = 10;           // 1,0 s
   static constexpr int MAX_ZEHNTEL = 150;          // 15,0 s, zugleich die feste Maximallaufzeit
 
-  void zeit_setzen(uint8_t bezug, int zehntel) { this->zeit_[bezug & 1] = begrenzt_(zehntel); }
-  int zeit_zehntel(uint8_t bezug) const { return this->zeit_[bezug & 1]; }
+  void zeit_setzen(uint8_t menge, int zehntel) { this->zeit_[menge & 1] = begrenzt_(zehntel); }
+  int zeit_zehntel(uint8_t menge) const { return this->zeit_[menge & 1]; }
 
   void gedrueckt(uint8_t taste, uint32_t jetzt) {
     taste &= 1;
@@ -32,13 +37,13 @@ class Bedienung {
     this->scharf_[taste] = false;
     this->seit_[taste] = jetzt;
     switch (this->zustand_) {
-      case MAHLT:
+      case MAHLT:  // jeder Druck stoppt
         this->rest_beim_stopp_ = this->rest(jetzt);
         this->wechsel_(GESTOPPT, jetzt);
         break;
       case EINSTELLEN:
         this->verstellen_(taste, jetzt);
-        this->scharf_[taste] = true;
+        this->scharf_[taste] = true;  // für den Durchlauf beim Halten
         break;
       case FERTIG:
       case GESTOPPT:
@@ -46,11 +51,14 @@ class Bedienung {
           break;
         [[fallthrough]];  // danach wie im Zustand BEREIT
       case BEREIT:
-        // Beide zusammen: keine eindeutige Absicht, also nichts tun
-        if (this->unten_[taste ^ 1]) {
+        if (this->unten_[taste ^ 1]) {  // beide zusammen: keine eindeutige Absicht
           this->scharf_[taste ^ 1] = false;
+          break;
+        }
+        if (taste == LINKS) {
+          this->starten_(this->auswahl_, jetzt);
         } else {
-          this->scharf_[taste] = true;
+          this->scharf_[RECHTS] = true;  // kurz oder lang entscheidet sich beim Loslassen bzw. nach 3 s
         }
         break;
     }
@@ -58,42 +66,25 @@ class Bedienung {
 
   void losgelassen(uint8_t taste, uint32_t jetzt) {
     taste &= 1;
-    const bool start = this->unten_[taste] && this->scharf_[taste] && this->zustand_ != EINSTELLEN &&
-                       this->zustand_ != MAHLT && jetzt - this->seit_[taste] < LANG_MS;
+    const bool kurz_rechts = taste == RECHTS && this->unten_[RECHTS] && this->scharf_[RECHTS] &&
+                             this->zustand_ != EINSTELLEN && this->zustand_ != MAHLT &&
+                             jetzt - this->seit_[RECHTS] < LANG_MS;
     this->unten_[taste] = false;
     this->scharf_[taste] = false;
-    if (start) {
-      this->bezug_ = taste;
-      this->spiel_++;
-      this->wechsel_(MAHLT, jetzt);
+    if (kurz_rechts) {
+      this->auswahl_ ^= 1;
+      this->auswahl_seit_ = jetzt;
+      this->auswahl_gezeigt_ = true;
+      if (this->zustand_ != BEREIT)
+        this->wechsel_(BEREIT, jetzt);
     }
-  }
-
-  // Start von außen (Home Assistant). Nur wenn bereit und kein Taster gedrückt ist.
-  bool starten(uint8_t bezug, uint32_t jetzt) {
-    if (this->unten_[LINKS] || this->unten_[RECHTS])
-      return false;
-    const bool frei = this->zustand_ == BEREIT ||
-                      ((this->zustand_ == FERTIG || this->zustand_ == GESTOPPT) && jetzt - this->zustand_seit_ >= SPERRE_MS);
-    if (!frei)
-      return false;
-    this->bezug_ = bezug & 1;
-    this->spiel_++;
-    this->wechsel_(MAHLT, jetzt);
-    return true;
-  }
-
-  // Stopp von außen, wirkt wie ein Tastendruck während des Mahlens
-  void stoppen(uint32_t jetzt) {
-    if (this->zustand_ != MAHLT)
-      return;
-    this->rest_beim_stopp_ = this->rest(jetzt);
-    this->wechsel_(GESTOPPT, jetzt);
   }
 
   // Regelmäßig aufrufen, z. B. alle 10 ms
   void takt(uint32_t jetzt) {
     const uint32_t dauer = jetzt - this->zustand_seit_;
+    if (this->auswahl_gezeigt_ && jetzt - this->auswahl_seit_ >= AUSWAHL_MS)
+      this->auswahl_gezeigt_ = false;
     switch (this->zustand_) {
       case MAHLT:
         if (dauer >= (uint32_t) this->zeit_[this->bezug_] * 100)
@@ -105,9 +96,8 @@ class Bedienung {
               jetzt - this->eingabe_ >= SCHRITT_MS)
             this->verstellen_(t, jetzt);
         }
-        if (jetzt - this->eingabe_ >= SPEICHERN_MS) {
+        if (jetzt - this->eingabe_ >= SPEICHERN_MS && !this->unten_[LINKS] && !this->unten_[RECHTS]) {
           this->speichern_ = true;
-          this->scharf_[LINKS] = this->scharf_[RECHTS] = false;
           this->wechsel_(BEREIT, jetzt);
         }
         return;
@@ -122,20 +112,42 @@ class Bedienung {
       case BEREIT:
         break;
     }
-    for (uint8_t t = 0; t < 2; t++) {
-      if (this->unten_[t] && this->scharf_[t] && jetzt - this->seit_[t] >= LANG_MS) {
-        this->scharf_[t] = false;  // erst loslassen, dann verstellen
-        this->bezug_ = t;
-        this->eingabe_ = jetzt;
-        this->wechsel_(EINSTELLEN, jetzt);
-        return;
-      }
+    // Rechts 3 s gehalten: Zeit der gewählten Menge einstellen
+    if (this->unten_[RECHTS] && this->scharf_[RECHTS] && !this->unten_[LINKS] && jetzt - this->seit_[RECHTS] >= LANG_MS) {
+      this->scharf_[RECHTS] = false;  // erst loslassen, dann verstellen
+      this->bezug_ = this->auswahl_;
+      this->eingabe_ = jetzt;
+      this->auswahl_gezeigt_ = false;
+      this->wechsel_(EINSTELLEN, jetzt);
     }
+  }
+
+  // Start von außen (Home Assistant). Nur wenn bereit und kein Taster gedrückt ist.
+  bool starten(uint8_t menge, uint32_t jetzt) {
+    if (this->unten_[LINKS] || this->unten_[RECHTS])
+      return false;
+    const bool frei = this->zustand_ == BEREIT ||
+                      ((this->zustand_ == FERTIG || this->zustand_ == GESTOPPT) && jetzt - this->zustand_seit_ >= SPERRE_MS);
+    if (!frei)
+      return false;
+    this->auswahl_ = menge & 1;
+    this->starten_(this->auswahl_, jetzt);
+    return true;
+  }
+
+  // Stopp von außen, wirkt wie ein Tastendruck während des Mahlens
+  void stoppen(uint32_t jetzt) {
+    if (this->zustand_ != MAHLT)
+      return;
+    this->rest_beim_stopp_ = this->rest(jetzt);
+    this->wechsel_(GESTOPPT, jetzt);
   }
 
   bool mahlt() const { return this->zustand_ == MAHLT; }
   Zustand zustand() const { return this->zustand_; }
-  uint8_t bezug() const { return this->bezug_; }
+  uint8_t bezug() const { return this->bezug_; }      // Menge des laufenden bzw. eingestellten Bezugs
+  uint8_t auswahl() const { return this->auswahl_; }  // gewählte Menge im Zustand Bereit
+  bool auswahl_anzeigen() const { return this->auswahl_gezeigt_; }
   uint32_t spiel() const { return this->spiel_; }
   float gesamt() const { return this->zeit_[this->bezug_] / 10.0f; }
   float seit(uint32_t jetzt) const { return (jetzt - this->zustand_seit_) / 1000.0f; }
@@ -155,10 +167,10 @@ class Bedienung {
   // Helligkeit der Taster-LED, 0 bis 1
   float led(uint8_t taste, uint32_t jetzt) const {
     switch (this->zustand_) {
-      case MAHLT:
-        return taste == this->bezug_ ? 1.0f : 0.0f;
-      case EINSTELLEN:  // der eingestellte Bezug blinkt
-        return taste == this->bezug_ && (jetzt / 250) % 2 == 0 ? 1.0f : 0.0f;
+      case MAHLT:  // Start/Stopp-Taste leuchtet, solange gemahlen wird
+        return taste == LINKS ? 1.0f : 0.0f;
+      case EINSTELLEN:  // beide blinken: Einstellmodus
+        return (jetzt / 250) % 2 == 0 ? 1.0f : 0.0f;
       default:
         return 0.15f;
     }
@@ -166,6 +178,12 @@ class Bedienung {
 
  protected:
   static int begrenzt_(int z) { return z < MIN_ZEHNTEL ? MIN_ZEHNTEL : (z > MAX_ZEHNTEL ? MAX_ZEHNTEL : z); }
+  void starten_(uint8_t menge, uint32_t jetzt) {
+    this->bezug_ = menge & 1;
+    this->spiel_++;
+    this->auswahl_gezeigt_ = false;
+    this->wechsel_(MAHLT, jetzt);
+  }
   void verstellen_(uint8_t taste, uint32_t jetzt) {
     this->zeit_setzen(this->bezug_, this->zeit_[this->bezug_] + (taste == RECHTS ? 1 : -1));
     this->eingabe_ = jetzt;
@@ -179,10 +197,13 @@ class Bedienung {
   uint32_t zustand_seit_{0};
   uint32_t eingabe_{0};
   uint32_t seit_[2]{0, 0};
+  uint32_t auswahl_seit_{0};
   bool unten_[2]{false, false};
   bool scharf_[2]{false, false};
   bool speichern_{false};
-  uint8_t bezug_{LINKS};
+  bool auswahl_gezeigt_{false};
+  uint8_t bezug_{EINE};
+  uint8_t auswahl_{EINE};
   uint32_t spiel_{0};
   int zeit_[2]{85, 150};
   float rest_beim_stopp_{0.0f};
