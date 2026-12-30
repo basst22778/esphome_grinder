@@ -272,9 +272,17 @@ display:
       auto &b = bedienung;
       const uint32_t jetzt = millis();
       switch (b.zustand()) {
-        case Bedienung::MAHLT:        // 5 grafische Animationen, bei jedem Bezug die nächste
-          it.grafik(b.spiel() % tm1640::TM1640::GRAFIK_ANZAHL, b.rest(jetzt), b.gesamt(), jetzt);
+        case Bedienung::MAHLT: {      // Füllstand mit Welle: steigt in genau der Mahlzeit von leer auf voll
+          const float p = b.gesamt() > 0.0f ? 1.0f - b.rest(jetzt) / b.gesamt() : 1.0f;
+          const float t = b.seit(jetzt);
+          for (int x = 0; x < 8; x++) {
+            const float h = p >= 1.0f ? 8.0f : p * 8.0f + 0.7f * sinf(t * 3.0f + x * 0.9f);
+            for (int r = 0; r < 8; r++)
+              if (r + 0.5f < h)
+                it.draw_pixel_at(x, 7 - r, display::COLOR_ON);
+          }
           break;
+        }
         case Bedienung::FERTIG:       // Mühle aus, Matrix sofort dunkel
           break;
         case Bedienung::GESTOPPT:     // Restzeit
