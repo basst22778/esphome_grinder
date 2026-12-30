@@ -98,7 +98,7 @@ binary_sensor:
       mode:
         input: true
         pullup: true
-      inverted: true
+      inverted: false       # rechts ist ein Öffner (NC): gedrückt = Kontakt offen = HIGH
     filters:
       - delayed_on_off: 20ms
     on_press:
