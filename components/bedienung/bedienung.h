@@ -8,7 +8,7 @@
 // Einstellen:  links kürzer, rechts länger in 0,1-s-Schritten,
 //              gedrückt halten = 10 Schritte pro Sekunde,
 //              nach 5 s ohne Eingabe wird gespeichert, zurück zu Bereit
-// Balken:      lang_fortschritt() beim Halten rechts, speichern_rest() im Zeitmenü
+// Balken:      lang_fortschritt() beim Halten rechts (ab 0,4 s), speichern_rest() im Zeitmenü (nach 1 s Pause)
 #pragma once
 #include <cstdint>
 
@@ -26,6 +26,9 @@ class Bedienung {
   static constexpr uint32_t SPEICHERN_MS = 5000;   // Einstellen endet nach dieser Pause
   static constexpr uint32_t HALTEN_MS = 500;       // Durchlauf beginnt
   static constexpr uint32_t SCHRITT_MS = 100;      // 10 Schritte pro Sekunde
+  static constexpr uint32_t BALKEN_HALTEN_MS = 400;   // Balken beim Halten rechts erst ab hier, kein Aufblitzen beim Klick
+  static constexpr uint32_t BALKEN_MENUE_MS = 1000;   // Countdown-Balken im Zeitmenü erst nach dieser Pause
+  static constexpr uint32_t BLINK_MS = 250;           // LED links blinkt beim Mahlen
   static constexpr int MIN_ZEHNTEL = 10;           // 1,0 s
   static constexpr int MAX_ZEHNTEL = 150;          // 15,0 s, zugleich die feste Maximallaufzeit
 
@@ -72,6 +75,8 @@ class Bedienung {
                              jetzt - this->seit_[RECHTS] < LANG_MS;
     this->unten_[taste] = false;
     this->scharf_[taste] = false;
+    if (this->zustand_ == EINSTELLEN)
+      this->eingabe_ = jetzt;  // Pause bis zum Speichern zählt ab dem Loslassen
     if (kurz_rechts) {
       this->auswahl_ ^= 1;
       this->auswahl_seit_ = jetzt;
@@ -158,20 +163,26 @@ class Bedienung {
   }
   float rest_beim_stopp() const { return this->rest_beim_stopp_; }
 
-  // Fortschritt 0..1, solange rechts für das Zeitmenü gehalten wird, sonst -1
+  // Fortschritt 0..1, solange rechts für das Zeitmenü gehalten wird (ab 0,4 s), sonst -1
   float lang_fortschritt(uint32_t jetzt) const {
     if (this->zustand_ == MAHLT || this->zustand_ == EINSTELLEN || !this->unten_[RECHTS] || !this->scharf_[RECHTS] ||
         this->unten_[LINKS])
       return -1.0f;
-    const float f = (jetzt - this->seit_[RECHTS]) / (float) LANG_MS;
+    const uint32_t gehalten = jetzt - this->seit_[RECHTS];
+    if (gehalten < BALKEN_HALTEN_MS)
+      return -1.0f;
+    const float f = (gehalten - BALKEN_HALTEN_MS) / (float) (LANG_MS - BALKEN_HALTEN_MS);
     return f > 1.0f ? 1.0f : f;
   }
 
-  // Im Zeitmenü: verbleibender Anteil 1..0 bis zum Speichern, solange kein Taster gedrückt ist, sonst -1
+  // Im Zeitmenü: verbleibender Anteil 1..0 bis zum Speichern, sobald 1 s kein Taster gedrückt wurde, sonst -1
   float speichern_rest(uint32_t jetzt) const {
     if (this->zustand_ != EINSTELLEN || this->unten_[LINKS] || this->unten_[RECHTS])
       return -1.0f;
-    const float r = 1.0f - (jetzt - this->eingabe_) / (float) SPEICHERN_MS;
+    const uint32_t pause = jetzt - this->eingabe_;
+    if (pause < BALKEN_MENUE_MS)
+      return -1.0f;
+    const float r = 1.0f - (pause - BALKEN_MENUE_MS) / (float) (SPEICHERN_MS - BALKEN_MENUE_MS);
     return r > 0.0f ? r : 0.0f;
   }
 
@@ -182,15 +193,24 @@ class Bedienung {
     return f;
   }
 
-  // Helligkeit der Taster-LED, 0 bis 1: Mahlen links an, Einstellen beide blinken, sonst aus
+  // Helligkeit der Taster-LED, 0 bis 1
+  //   links:  leuchtet, blinkt beim Mahlen
+  //   rechts: leuchtet, solange gedrückt
+  //   Zeitmenü: beide blinken, ein gedrückter Taster leuchtet dauerhaft
   float led(uint8_t taste, uint32_t jetzt) const {
+    taste &= 1;
+    const bool blink = (jetzt / BLINK_MS) % 2 == 0;
     switch (this->zustand_) {
-      case MAHLT:  // Start/Stopp-Taste leuchtet, solange gemahlen wird
-        return taste == LINKS ? 1.0f : 0.0f;
-      case EINSTELLEN:  // beide blinken: Einstellmodus
-        return (jetzt / 250) % 2 == 0 ? 1.0f : 0.0f;
-      default:  // Ruhe: beide aus
-        return 0.0f;
+      case MAHLT:
+        if (taste == LINKS)
+          return blink ? 1.0f : 0.0f;
+        return this->unten_[RECHTS] ? 1.0f : 0.0f;
+      case EINSTELLEN:
+        return this->unten_[taste] || blink ? 1.0f : 0.0f;
+      default:
+        if (taste == LINKS)
+          return 1.0f;
+        return this->unten_[RECHTS] ? 1.0f : 0.0f;
     }
   }
 
