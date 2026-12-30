@@ -37,6 +37,7 @@ void TM1640::dump_config() {
 void TM1640::update() {
   if (this->tm_writer_) {
     memset(this->rows_, 0, sizeof(this->rows_));
+    this->intensity_ = this->grund_;
     this->tm_writer_(*this);
   } else {
     this->do_update_();
@@ -218,6 +219,182 @@ void TM1640::tetris_clear(float progress) {
     for (int y = 0; y < 8; y++)
       this->draw_pixel_at(x, y, display::COLOR_ON);
   }
+}
+
+void TM1640::siebtraeger(float remaining, float total, bool doppelt, uint32_t zeit_ms) {
+  // Korb: Wände x 0 und 5, Zeilen 2 bis 4, Boden Zeile 5, Griff nach rechts in Zeile 3
+  static const uint8_t KORB[][2] = {{0, 2}, {0, 3}, {0, 4}, {5, 2}, {5, 3}, {5, 4}, {1, 5},
+                                    {2, 5}, {3, 5}, {4, 5}, {6, 3}, {7, 3}};
+  static const uint8_t EINFACH[][2] = {{2, 6}, {3, 6}, {2, 7}, {3, 7}};
+  static const uint8_t DOPPELT[][2] = {{1, 6}, {2, 6}, {3, 6}, {4, 6}, {1, 7}, {4, 7}};
+  // Füllreihenfolge: von unten nach oben, zuletzt der Hügel in Zeile 1
+  static const uint8_t FUELL[14][2] = {{1, 4}, {2, 4}, {3, 4}, {4, 4}, {1, 3}, {2, 3}, {3, 3},
+                                       {4, 3}, {1, 2}, {2, 2}, {3, 2}, {4, 2}, {2, 1}, {3, 1}};
+  for (const auto &p : KORB)
+    this->draw_pixel_at(p[0], p[1], display::COLOR_ON);
+  if (doppelt) {
+    for (const auto &p : DOPPELT)
+      this->draw_pixel_at(p[0], p[1], display::COLOR_ON);
+  } else {
+    for (const auto &p : EINFACH)
+      this->draw_pixel_at(p[0], p[1], display::COLOR_ON);
+  }
+  if (!(total > 0.0f))
+    return;
+  float done = 1.0f - remaining / total;
+  if (!(done > 0.0f))
+    done = 0.0f;
+  if (done > 1.0f)
+    done = 1.0f;
+  const int n = (int) (done * 14.0f + 1e-4f);
+  for (int i = 0; i < n && i < 14; i++)
+    this->draw_pixel_at(FUELL[i][0], FUELL[i][1], display::COLOR_ON);
+  if (done >= 1.0f)
+    return;
+  // Rieselndes Mehl über der Füllung, zwei Spalten abwechselnd, 12 Schritte pro Sekunde
+  const int ober = n >= 12 ? 0 : (n >= 8 ? 1 : (n >= 4 ? 2 : 3));
+  const uint32_t off = zeit_ms * 12 / 1000;
+  for (int y = 0; y <= ober; y++) {
+    if ((y + off) % 2 == 0)
+      this->draw_pixel_at(2, y, display::COLOR_ON);
+    if ((y + off + 1) % 2 == 0)
+      this->draw_pixel_at(3, y, display::COLOR_ON);
+  }
+}
+
+void TM1640::grafik(uint8_t nr, float remaining, float total, uint32_t zeit_ms) {
+  if (!(total > 0.0f))
+    return;
+  float done = 1.0f - remaining / total;
+  if (!(done > 0.0f))
+    done = 0.0f;
+  if (done > 1.0f)
+    done = 1.0f;
+  const float lauf = done * total;           // Sekunden seit Start
+  const bool blink6 = (zeit_ms * 6 / 1000) % 2 == 0;
+  auto px = [this](int x, int y) {
+    if (x >= 0 && x < 8 && y >= 0 && y < 8)
+      this->draw_pixel_at(x, y, display::COLOR_ON);
+  };
+
+  switch (nr % GRAFIK_ANZAHL) {
+    case 0: {  // Rahmen schließt sich im Uhrzeigersinn, Mitte pulsiert
+      static uint8_t RAND[28][2];
+      static bool init = false;
+      if (!init) {
+        int i = 0;
+        for (int x = 0; x < 8; x++) { RAND[i][0] = x; RAND[i++][1] = 0; }
+        for (int y = 1; y < 8; y++) { RAND[i][0] = 7; RAND[i++][1] = y; }
+        for (int x = 6; x >= 0; x--) { RAND[i][0] = x; RAND[i++][1] = 7; }
+        for (int y = 6; y >= 1; y--) { RAND[i][0] = 0; RAND[i++][1] = y; }
+        init = true;
+      }
+      const int n = (int) (done * 28.0f + 1e-4f);
+      for (int i = 0; i < n && i < 28; i++)
+        px(RAND[i][0], RAND[i][1]);
+      if (n < 28 && blink6)
+        px(RAND[n][0], RAND[n][1]);
+      if ((zeit_ms / 500) % 2 == 0) {
+        px(3, 3); px(4, 3); px(3, 4); px(4, 4);
+      }
+      break;
+    }
+    case 1: {  // Raster löst sich auf: Bayer-Reihenfolge, am Ende leer
+      static const uint8_t BAYER[8][8] = {
+          {0, 32, 8, 40, 2, 34, 10, 42},   {48, 16, 56, 24, 50, 18, 58, 26},
+          {12, 44, 4, 36, 14, 46, 6, 38},  {60, 28, 52, 20, 62, 30, 54, 22},
+          {3, 35, 11, 43, 1, 33, 9, 41},   {51, 19, 59, 27, 49, 17, 57, 25},
+          {15, 47, 7, 39, 13, 45, 5, 37},  {63, 31, 55, 23, 61, 29, 53, 21}};
+      const int n = (int) (done * 64.0f + 1e-4f);
+      for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++)
+          if (BAYER[y][x] >= n)
+            px(x, y);
+      break;
+    }
+    case 2: {  // Diagonale wandert von links oben nach rechts unten und füllt
+      const int v = (int) (done * 15.0f + 1e-4f);
+      for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++) {
+          const int d = x + y;
+          if (d < v || (d == v && blink6))
+            px(x, y);
+        }
+      break;
+    }
+    case 3: {  // Quadrat wächst aus der Mitte, Ring für Ring im Uhrzeigersinn
+      static uint8_t ORD[64];
+      static bool init = false;
+      if (!init) {
+        float key[64];
+        for (int i = 0; i < 64; i++) {
+          const float dx = (i % 8) - 3.5f, dy = (i / 8) - 3.5f;
+          const float r = fabsf(dx) > fabsf(dy) ? fabsf(dx) : fabsf(dy);
+          float a = atan2f(dx, -dy);
+          if (a < 0.0f)
+            a += 6.2831853f;
+          key[i] = r * 10.0f + a / 6.2831853f;
+          ORD[i] = i;
+        }
+        for (int i = 1; i < 64; i++) {  // Einfügesortierung, einmalig
+          const uint8_t o = ORD[i];
+          int j = i - 1;
+          while (j >= 0 && key[ORD[j]] > key[o]) {
+            ORD[j + 1] = ORD[j];
+            j--;
+          }
+          ORD[j + 1] = o;
+        }
+        init = true;
+      }
+      const int n = (int) (done * 64.0f + 1e-4f);
+      for (int i = 0; i < n && i < 64; i++)
+        px(ORD[i] % 8, ORD[i] / 8);
+      break;
+    }
+    case 4: {  // Pixelregen: Pixel fallen und stapeln sich, Reihe für Reihe von unten
+      static uint8_t ZIEL[64];
+      static bool init = false;
+      if (!init) {
+        uint32_t rnd = 7;
+        int i = 0;
+        for (int y = 7; y >= 0; y--) {
+          uint8_t xs[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+          for (int k = 7; k > 0; k--) {
+            rnd = rnd * 1103515245u + 12345u;
+            const int j = (rnd >> 16) % (k + 1);
+            const uint8_t t = xs[k];
+            xs[k] = xs[j];
+            xs[j] = t;
+          }
+          for (uint8_t x : xs)
+            ZIEL[i++] = y * 8 + x;
+        }
+        init = true;
+      }
+      const float fall = 0.35f;  // Fallzeit eines Pixels in Sekunden
+      for (int i = 0; i < 64; i++) {
+        const float landung = (i + 1) / 64.0f * total;
+        const int x = ZIEL[i] % 8, y = ZIEL[i] / 8;
+        if (lauf >= landung - 1e-4f) {
+          px(x, y);
+        } else if (lauf > landung - fall) {
+          const float f = (lauf - (landung - fall)) / fall;
+          px(x, (int) (f * y));
+        }
+      }
+      break;
+    }
+  }
+}
+
+void TM1640::bereit(uint32_t zeit_ms) {
+  this->draw_pixel_at(3, 3, display::COLOR_ON);
+  this->draw_pixel_at(4, 3, display::COLOR_ON);
+  this->draw_pixel_at(3, 4, display::COLOR_ON);
+  this->draw_pixel_at(4, 4, display::COLOR_ON);
+  const float welle = (sinf((zeit_ms % 4000) * (6.2831853f / 4000.0f)) + 1.0f) * 0.5f;  // 0..1
+  this->intensity_ = (uint8_t) lroundf(welle * this->grund_);
 }
 
 // Start: DIN fällt bei CLK high. Stop: DIN steigt bei CLK high.

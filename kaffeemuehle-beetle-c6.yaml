@@ -24,6 +24,8 @@ esphome:
         - lambda: |-
             bedienung.zeit_setzen(Bedienung::LINKS, id(zeit_einfach));
             bedienung.zeit_setzen(Bedienung::RECHTS, id(zeit_doppelt));
+            id(zahl_einfach).publish_state(bedienung.zeit_zehntel(Bedienung::LINKS) / 10.0f);
+            id(zahl_doppelt).publish_state(bedienung.zeit_zehntel(Bedienung::RECHTS) / 10.0f);
 
 esp32:
   variant: esp32c6
@@ -51,6 +53,9 @@ external_components:
     components: [tm1640]
 
 globals:
+  - id: ssr_an              # tatsächlicher Zustand des SSR, für Home Assistant
+    type: bool
+    initial_value: "false"
   # Mahlzeiten in Zehntelsekunden, bleiben nach dem Ausschalten erhalten
   - id: zeit_einfach
     type: int
@@ -62,6 +67,10 @@ globals:
     initial_value: "150"
 
 binary_sensor:
+  - platform: template
+    name: "Mahlt"
+    icon: mdi:cog
+    lambda: return id(ssr_an);
   - platform: gpio
     id: taster_links
     pin:
@@ -91,6 +100,73 @@ binary_sensor:
     on_release:
       - lambda: bedienung.losgelassen(Bedienung::RECHTS, millis());
 
+# Home Assistant: Start, Stopp, Mahlzeiten und Zustand
+button:
+  - platform: template
+    name: "Einfacher Bezug"
+    icon: mdi:coffee
+    on_press:
+      - lambda: |-
+          // wie am Taster: läuft die Mühle, stoppt jeder Druck
+          if (bedienung.mahlt()) {
+            bedienung.stoppen(millis());
+          } else {
+            bedienung.starten(Bedienung::LINKS, millis());
+          }
+  - platform: template
+    name: "Doppelter Bezug"
+    icon: mdi:coffee-outline
+    on_press:
+      - lambda: |-
+          // wie am Taster: läuft die Mühle, stoppt jeder Druck
+          if (bedienung.mahlt()) {
+            bedienung.stoppen(millis());
+          } else {
+            bedienung.starten(Bedienung::RECHTS, millis());
+          }
+  - platform: template
+    name: "Stopp"
+    icon: mdi:stop
+    on_press:
+      - lambda: bedienung.stoppen(millis());
+
+number:
+  - platform: template
+    id: zahl_einfach
+    name: "Zeit einfach"
+    icon: mdi:timer-outline
+    unit_of_measurement: s
+    min_value: 1.0
+    max_value: 15.0
+    step: 0.1
+    mode: box
+    optimistic: true        # Wert aus Home Assistant gilt sofort, gesendet wird nur bei Änderung
+    set_action:
+      - lambda: |-
+          bedienung.zeit_setzen(Bedienung::LINKS, (int) lroundf(x * 10.0f));
+          id(zeit_einfach) = bedienung.zeit_zehntel(Bedienung::LINKS);
+  - platform: template
+    id: zahl_doppelt
+    name: "Zeit doppelt"
+    icon: mdi:timer-outline
+    unit_of_measurement: s
+    min_value: 1.0
+    max_value: 15.0
+    step: 0.1
+    mode: box
+    optimistic: true        # Wert aus Home Assistant gilt sofort, gesendet wird nur bei Änderung
+    set_action:
+      - lambda: |-
+          bedienung.zeit_setzen(Bedienung::RECHTS, (int) lroundf(x * 10.0f));
+          id(zeit_doppelt) = bedienung.zeit_zehntel(Bedienung::RECHTS);
+
+text_sensor:
+  - platform: template
+    id: zustand_text
+    name: "Zustand"
+    icon: mdi:information-outline
+    update_interval: never  # gesendet wird nur bei Änderung, siehe interval
+
 output:
   - platform: gpio
     id: ssr
@@ -117,6 +193,8 @@ interval:
           if (b.speichern_faellig()) {
             id(zeit_einfach) = b.zeit_zehntel(Bedienung::LINKS);
             id(zeit_doppelt) = b.zeit_zehntel(Bedienung::RECHTS);
+            id(zahl_einfach).publish_state(id(zeit_einfach) / 10.0f);
+            id(zahl_doppelt).publish_state(id(zeit_doppelt) / 10.0f);
             ESP_LOGI("muehle", "Gespeichert: einfach %.1f s, doppelt %.1f s", id(zeit_einfach) / 10.0f,
                      id(zeit_doppelt) / 10.0f);
           }
@@ -137,12 +215,30 @@ interval:
             if (lief) {
               an_seit = jetzt;
               id(ssr).turn_on();
+              id(ssr_an) = true;
               ESP_LOGI("muehle", "Mahlen AN, %s, %.1f s", b.bezug() ? "doppelt" : "einfach", b.gesamt());
             } else {
               id(ssr).turn_off();
+              id(ssr_an) = false;
               ESP_LOGI("muehle", "Mahlen AUS, %s",
                        b.zustand() == Bedienung::GESTOPPT ? "von Hand gestoppt" : "Zeit abgelaufen");
             }
+          }
+
+          // Zustand für Home Assistant, nur bei Änderung senden
+          static int alt_zustand = -1;
+          const int zustand = b.zustand() * 2 + b.bezug();
+          if (zustand != alt_zustand) {
+            alt_zustand = zustand;
+            const char *text = "bereit";
+            switch (b.zustand()) {
+              case Bedienung::MAHLT: text = b.bezug() ? "mahlt doppelt" : "mahlt einfach"; break;
+              case Bedienung::FERTIG: text = "fertig"; break;
+              case Bedienung::GESTOPPT: text = "gestoppt"; break;
+              case Bedienung::EINSTELLEN: text = "Zeit einstellen"; break;
+              default: break;
+            }
+            id(zustand_text).publish_state(text);
           }
 
           static float alt_links = -1.0f, alt_rechts = -1.0f;
@@ -168,21 +264,11 @@ display:
     lambda: |-
       auto &b = bedienung;
       const uint32_t jetzt = millis();
-      const bool doppelt = b.bezug() == Bedienung::RECHTS;
       switch (b.zustand()) {
-        case Bedienung::MAHLT:        // einfach = Tetris, doppelt = Shooter
-          if (doppelt) {
-            it.shooter(b.rest(jetzt), b.gesamt(), b.spiel());
-          } else {
-            it.tetris(b.rest(jetzt), b.gesamt(), b.spiel());
-          }
+        case Bedienung::MAHLT:        // 5 grafische Animationen, bei jedem Bezug die nächste
+          it.grafik(b.spiel() % tm1640::TM1640::GRAFIK_ANZAHL, b.rest(jetzt), b.gesamt(), jetzt);
           break;
-        case Bedienung::FERTIG:
-          if (doppelt) {
-            it.cup(jetzt / 300);
-          } else {
-            it.tetris_clear(b.seit(jetzt));
-          }
+        case Bedienung::FERTIG:       // Mühle aus, Matrix sofort dunkel
           break;
         case Bedienung::GESTOPPT:     // Restzeit
           it.seconds(b.rest_beim_stopp());
@@ -190,6 +276,7 @@ display:
         case Bedienung::EINSTELLEN:
           it.seconds(b.gesamt());
           break;
-        case Bedienung::BEREIT:       // Matrix dunkel, beide Taster glimmen
+        case Bedienung::BEREIT:       // Mitte atmet, beide Taster glimmen
+          it.bereit(jetzt);
           break;
       }

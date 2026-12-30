@@ -145,21 +145,11 @@ display:
     lambda: |-
       auto &b = bedienung;
       const uint32_t jetzt = millis();
-      const bool doppelt = b.bezug() == Bedienung::RECHTS;
       switch (b.zustand()) {
-        case Bedienung::MAHLT:        // einfach = Tetris, doppelt = Shooter
-          if (doppelt) {
-            it.shooter(b.rest(jetzt), b.gesamt(), b.spiel());
-          } else {
-            it.tetris(b.rest(jetzt), b.gesamt(), b.spiel());
-          }
+        case Bedienung::MAHLT:        // 5 grafische Animationen, bei jedem Bezug die nächste
+          it.grafik(b.spiel() % tm1640::TM1640::GRAFIK_ANZAHL, b.rest(jetzt), b.gesamt(), jetzt);
           break;
-        case Bedienung::FERTIG:
-          if (doppelt) {
-            it.cup(jetzt / 300);
-          } else {
-            it.tetris_clear(b.seit(jetzt));
-          }
+        case Bedienung::FERTIG:       // Mühle aus, Matrix sofort dunkel
           break;
         case Bedienung::GESTOPPT:     // Restzeit
           it.seconds(b.rest_beim_stopp());
@@ -167,6 +157,7 @@ display:
         case Bedienung::EINSTELLEN:
           it.seconds(b.gesamt());
           break;
-        case Bedienung::BEREIT:       // Matrix dunkel, beide Taster glimmen
+        case Bedienung::BEREIT:       // Mitte atmet, beide Taster glimmen
+          it.bereit(jetzt);
           break;
       }

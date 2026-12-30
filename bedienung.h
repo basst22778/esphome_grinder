@@ -15,7 +15,7 @@ class Bedienung {
 
   static constexpr uint32_t LANG_MS = 1000;        // ab hier gilt ein Druck als lang
   static constexpr uint32_t SPERRE_MS = 500;       // nach dem Mahlen: zu spätes Stoppen startet nicht neu
-  static constexpr uint32_t FERTIG_MS = 3000;      // Dauer der Abschlussanimation
+  static constexpr uint32_t FERTIG_MS = 500;       // Zustand fertig, Matrix dabei schon dunkel
   static constexpr uint32_t GESTOPPT_MS = 1500;    // Dauer der Restzeitanzeige nach Abbruch
   static constexpr uint32_t SPEICHERN_MS = 3000;   // Einstellen endet nach dieser Pause
   static constexpr uint32_t HALTEN_MS = 500;       // Durchlauf beginnt
@@ -67,6 +67,28 @@ class Bedienung {
       this->spiel_++;
       this->wechsel_(MAHLT, jetzt);
     }
+  }
+
+  // Start von außen (Home Assistant). Nur wenn bereit und kein Taster gedrückt ist.
+  bool starten(uint8_t bezug, uint32_t jetzt) {
+    if (this->unten_[LINKS] || this->unten_[RECHTS])
+      return false;
+    const bool frei = this->zustand_ == BEREIT ||
+                      ((this->zustand_ == FERTIG || this->zustand_ == GESTOPPT) && jetzt - this->zustand_seit_ >= SPERRE_MS);
+    if (!frei)
+      return false;
+    this->bezug_ = bezug & 1;
+    this->spiel_++;
+    this->wechsel_(MAHLT, jetzt);
+    return true;
+  }
+
+  // Stopp von außen, wirkt wie ein Tastendruck während des Mahlens
+  void stoppen(uint32_t jetzt) {
+    if (this->zustand_ != MAHLT)
+      return;
+    this->rest_beim_stopp_ = this->rest(jetzt);
+    this->wechsel_(GESTOPPT, jetzt);
   }
 
   // Regelmäßig aufrufen, z. B. alle 10 ms

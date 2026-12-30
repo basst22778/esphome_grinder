@@ -12,7 +12,7 @@ class TM1640 : public display::DisplayBuffer {
  public:
   void set_clk_pin(GPIOPin *pin) { this->clk_ = pin; }
   void set_din_pin(GPIOPin *pin) { this->din_ = pin; }
-  void set_intensity(uint8_t v) { this->intensity_ = v > 7 ? 7 : v; }
+  void set_intensity(uint8_t v) { this->grund_ = this->intensity_ = v > 7 ? 7 : v; }
   void set_flip_x(bool v) { this->flip_x_ = v; }
   void set_tm1640_writer(std::function<void(TM1640 &)> &&w) { this->tm_writer_ = std::move(w); }
 
@@ -40,6 +40,16 @@ class TM1640 : public display::DisplayBuffer {
   void cup(uint32_t frame);
   // Abräumen von der Mitte nach außen, progress 0..1
   void tetris_clear(float progress);
+  // Siebträger füllt sich, voll mit kleinem Hügel bei Ablauf der Zeit.
+  // doppelt: zwei Ausläufe statt einem. zeit_ms treibt das rieselnde Mehl
+  void siebtraeger(float remaining, float total, bool doppelt, uint32_t zeit_ms);
+  // Grafische Animationen, laufen genau die Mahlzeit und sind bei Ablauf fertig.
+  // nr 0 Rahmen, 1 Raster löst sich auf, 2 Diagonale, 3 Quadrat wächst, 4 Pixelregen
+  void grafik(uint8_t nr, float remaining, float total, uint32_t zeit_ms);
+  static constexpr uint8_t GRAFIK_ANZAHL = 5;
+  // Bereit: 2x2 in der Mitte, die ganze Matrix atmet in 8 Stufen (Periode 4 s).
+  // Gilt nur für dieses Bild, beim nächsten Bild wieder die eingestellte Helligkeit
+  void bereit(uint32_t zeit_ms);
 
  protected:
   void draw_absolute_pixel_internal(int x, int y, Color color) override;
@@ -53,6 +63,7 @@ class TM1640 : public display::DisplayBuffer {
   GPIOPin *clk_{nullptr};
   GPIOPin *din_{nullptr};
   uint8_t intensity_{7};
+  uint8_t grund_{7};  // eingestellte Helligkeit, intensity_ ist die des aktuellen Bilds
   bool flip_x_{false};
   uint8_t rows_[8]{};
   std::function<void(TM1640 &)> tm_writer_{};
