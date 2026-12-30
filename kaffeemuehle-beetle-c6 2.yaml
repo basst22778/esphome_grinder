@@ -1,0 +1,288 @@
+# Kaffeemühle: Taster, Taster-LEDs, Anzeige und SSR. SCHALTET DIE MÜHLE.
+# Bedienung: siehe Kopf von components/bedienung/bedienung.h
+# Sicherheit: SSR nach dem Start immer aus, höchstens 15 s am Stück (zweimal begrenzt:
+# in components/bedienung/bedienung.h und unabhängig davon hier im Takt). Der Hauptschalter der Mühle bleibt in Reihe.
+substitutions:
+  # Links und rechts aus Sicht des Nutzers, Taster vorn, Matrix dahinter
+  pin_taster_links: GPIO21
+  pin_taster_rechts: GPIO22
+  pin_led_links: GPIO20     # über 330 Ohm (Adern links/rechts sind getauscht verdrahtet)
+  pin_led_rechts: GPIO19    # über 330 Ohm
+  pin_ssr: GPIO23           # über NPN an SSR -, SSR + an 5 V. HIGH = Mühle läuft
+
+esphome:
+  name: kaffeemuehle
+  friendly_name: Kaffeemühle
+  on_boot:
+    - priority: 800         # so früh wie möglich: SSR aus
+      then:
+        - output.turn_off: ssr
+    - priority: -100        # gespeicherte Zeiten sind dann geladen
+      then:
+        - lambda: |-
+            bedienung.zeit_setzen(Bedienung::LINKS, id(zeit_einfach));
+            bedienung.zeit_setzen(Bedienung::RECHTS, id(zeit_doppelt));
+            id(zahl_einfach).publish_state(bedienung.zeit_zehntel(Bedienung::LINKS) / 10.0f);
+            id(zahl_doppelt).publish_state(bedienung.zeit_zehntel(Bedienung::RECHTS) / 10.0f);
+
+esp32:
+  variant: esp32c6
+  flash_size: 4MB
+  framework:
+    type: esp-idf
+    advanced:
+      flash_chip: generic   # nur den nötigen Flash-Treiber, Vorschlag von ESPHome beim Start
+
+logger:
+api:
+  reboot_timeout: 0s        # ohne Home Assistant nicht alle 15 min neu starten
+  encryption:
+    key: !secret kaffeemuehle__encryption_key   # Schlüssel nur in secrets.yaml, nicht im Repo
+ota:
+  - platform: esphome
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  reboot_timeout: 0s        # Taster sollen auch ohne WLAN funktionieren
+
+preferences:
+  flash_write_interval: 1s  # geschrieben wird nur bei geänderten Werten
+
+external_components:
+  - source: github://basst22778/tm1460@main   # Display-Treiber, eigenes Repo
+    components: [tm1640]
+    refresh: always         # neuen Stand von GitHub bei jedem Build holen
+  - source: github://basst22778/esphome_grinder@main   # Bedienlogik (components/bedienung/bedienung.h)
+    components: [bedienung]
+    refresh: always         # neuen Stand von GitHub bei jedem Build holen
+
+bedienung:                  # stellt die Bedienlogik für die Lambdas bereit
+
+globals:
+  - id: ssr_an              # tatsächlicher Zustand des SSR, für Home Assistant
+    type: bool
+    initial_value: "false"
+  # Mahlzeiten in Zehntelsekunden, bleiben nach dem Ausschalten erhalten
+  - id: zeit_einfach
+    type: int
+    restore_value: true
+    initial_value: "85"
+  - id: zeit_doppelt
+    type: int
+    restore_value: true
+    initial_value: "150"
+
+binary_sensor:
+  - platform: template
+    name: "Mahlt"
+    icon: mdi:cog
+    lambda: return id(ssr_an);
+  - platform: gpio
+    id: taster_links
+    pin:
+      number: ${pin_taster_links}
+      mode:
+        input: true
+        pullup: true
+      inverted: true        # Taster schaltet nach GND
+    filters:
+      - delayed_on_off: 20ms
+    on_press:
+      - lambda: bedienung.gedrueckt(Bedienung::LINKS, millis());
+    on_release:
+      - lambda: bedienung.losgelassen(Bedienung::LINKS, millis());
+  - platform: gpio
+    id: taster_rechts
+    pin:
+      number: ${pin_taster_rechts}
+      mode:
+        input: true
+        pullup: true
+      inverted: false       # rechts ist ein Öffner (NC): gedrückt = Kontakt offen = HIGH
+    filters:
+      - delayed_on_off: 20ms
+    on_press:
+      - lambda: bedienung.gedrueckt(Bedienung::RECHTS, millis());
+    on_release:
+      - lambda: bedienung.losgelassen(Bedienung::RECHTS, millis());
+
+# Home Assistant: Start, Stopp, Mahlzeiten und Zustand
+button:
+  - platform: template
+    name: "Einfacher Bezug"
+    icon: mdi:coffee
+    on_press:
+      - lambda: |-
+          // wie am Taster: läuft die Mühle, stoppt jeder Druck
+          if (bedienung.mahlt()) {
+            bedienung.stoppen(millis());
+          } else {
+            bedienung.starten(Bedienung::LINKS, millis());
+          }
+  - platform: template
+    name: "Doppelter Bezug"
+    icon: mdi:coffee-outline
+    on_press:
+      - lambda: |-
+          // wie am Taster: läuft die Mühle, stoppt jeder Druck
+          if (bedienung.mahlt()) {
+            bedienung.stoppen(millis());
+          } else {
+            bedienung.starten(Bedienung::RECHTS, millis());
+          }
+  - platform: template
+    name: "Stopp"
+    icon: mdi:stop
+    on_press:
+      - lambda: bedienung.stoppen(millis());
+
+number:
+  - platform: template
+    id: zahl_einfach
+    name: "Zeit einfach"
+    icon: mdi:timer-outline
+    unit_of_measurement: s
+    min_value: 1.0
+    max_value: 15.0
+    step: 0.1
+    mode: box
+    optimistic: true        # Wert aus Home Assistant gilt sofort, gesendet wird nur bei Änderung
+    set_action:
+      - lambda: |-
+          bedienung.zeit_setzen(Bedienung::LINKS, (int) lroundf(x * 10.0f));
+          id(zeit_einfach) = bedienung.zeit_zehntel(Bedienung::LINKS);
+  - platform: template
+    id: zahl_doppelt
+    name: "Zeit doppelt"
+    icon: mdi:timer-outline
+    unit_of_measurement: s
+    min_value: 1.0
+    max_value: 15.0
+    step: 0.1
+    mode: box
+    optimistic: true        # Wert aus Home Assistant gilt sofort, gesendet wird nur bei Änderung
+    set_action:
+      - lambda: |-
+          bedienung.zeit_setzen(Bedienung::RECHTS, (int) lroundf(x * 10.0f));
+          id(zeit_doppelt) = bedienung.zeit_zehntel(Bedienung::RECHTS);
+
+text_sensor:
+  - platform: template
+    id: zustand_text
+    name: "Zustand"
+    icon: mdi:information-outline
+    update_interval: never  # gesendet wird nur bei Änderung, siehe interval
+
+output:
+  - platform: gpio
+    id: ssr
+    pin:
+      number: ${pin_ssr}
+      drive_strength: 40mA  # höchste Stufe, damit möglichst viel Spannung am SSR ankommt
+  - platform: ledc
+    id: led_links
+    pin: ${pin_led_links}
+    frequency: 1000Hz
+  - platform: ledc
+    id: led_rechts
+    pin: ${pin_led_rechts}
+    frequency: 1000Hz
+
+interval:
+  - interval: 10ms
+    then:
+      - lambda: |-
+          auto &b = bedienung;  // aus components/bedienung/bedienung.h
+          const uint32_t jetzt = millis();
+          b.takt(jetzt);
+
+          if (b.speichern_faellig()) {
+            id(zeit_einfach) = b.zeit_zehntel(Bedienung::LINKS);
+            id(zeit_doppelt) = b.zeit_zehntel(Bedienung::RECHTS);
+            id(zahl_einfach).publish_state(id(zeit_einfach) / 10.0f);
+            id(zahl_doppelt).publish_state(id(zeit_doppelt) / 10.0f);
+            ESP_LOGI("muehle", "Gespeichert: einfach %.1f s, doppelt %.1f s", id(zeit_einfach) / 10.0f,
+                     id(zeit_doppelt) / 10.0f);
+          }
+
+          // SSR folgt mahlt(). Zusätzlich unabhängige Grenze: nach 15,2 s am Stück immer aus.
+          static bool lief = false;
+          static uint32_t an_seit = 0;
+          static bool gesperrt = false;   // bleibt aus, bis mahlt() selbst endet
+          if (!b.mahlt())
+            gesperrt = false;
+          if (lief && jetzt - an_seit > 15200 && !gesperrt) {
+            gesperrt = true;
+            ESP_LOGE("muehle", "Notabschaltung: SSR länger als 15 s an");
+          }
+          const bool soll = b.mahlt() && !gesperrt;
+          if (soll != lief) {
+            lief = soll;
+            if (lief) {
+              an_seit = jetzt;
+              id(ssr).turn_on();
+              id(ssr_an) = true;
+              ESP_LOGI("muehle", "Mahlen AN, %s, %.1f s", b.bezug() ? "doppelt" : "einfach", b.gesamt());
+            } else {
+              id(ssr).turn_off();
+              id(ssr_an) = false;
+              ESP_LOGI("muehle", "Mahlen AUS, %s",
+                       b.zustand() == Bedienung::GESTOPPT ? "von Hand gestoppt" : "Zeit abgelaufen");
+            }
+          }
+
+          // Zustand für Home Assistant, nur bei Änderung senden
+          static int alt_zustand = -1;
+          const int zustand = b.zustand() * 2 + b.bezug();
+          if (zustand != alt_zustand) {
+            alt_zustand = zustand;
+            const char *text = "bereit";
+            switch (b.zustand()) {
+              case Bedienung::MAHLT: text = b.bezug() ? "mahlt doppelt" : "mahlt einfach"; break;
+              case Bedienung::FERTIG: text = "fertig"; break;
+              case Bedienung::GESTOPPT: text = "gestoppt"; break;
+              case Bedienung::EINSTELLEN: text = "Zeit einstellen"; break;
+              default: break;
+            }
+            id(zustand_text).publish_state(text);
+          }
+
+          static float alt_links = -1.0f, alt_rechts = -1.0f;
+          const float links = b.led(Bedienung::LINKS, jetzt), rechts = b.led(Bedienung::RECHTS, jetzt);
+          if (links != alt_links) {
+            alt_links = links;
+            id(led_links).set_level(links);
+          }
+          if (rechts != alt_rechts) {
+            alt_rechts = rechts;
+            id(led_rechts).set_level(rechts);
+          }
+
+display:
+  - platform: tm1640
+    id: matrix
+    clk_pin: GPIO6          # an D5 des Matrix-Shields
+    din_pin: GPIO7          # an D7 des Matrix-Shields
+    intensity: 7            # 0 bis 7
+    rotation: 0
+    flip_x: true
+    update_interval: 50ms
+    lambda: |-
+      auto &b = bedienung;
+      const uint32_t jetzt = millis();
+      switch (b.zustand()) {
+        case Bedienung::MAHLT:        // 5 grafische Animationen, bei jedem Bezug die nächste
+          it.grafik(b.spiel() % tm1640::TM1640::GRAFIK_ANZAHL, b.rest(jetzt), b.gesamt(), jetzt);
+          break;
+        case Bedienung::FERTIG:       // Mühle aus, Matrix sofort dunkel
+          break;
+        case Bedienung::GESTOPPT:     // Restzeit
+          it.seconds(b.rest_beim_stopp());
+          break;
+        case Bedienung::EINSTELLEN:
+          it.seconds(b.gesamt());
+          break;
+        case Bedienung::BEREIT:       // Mitte atmet, beide Taster glimmen
+          it.bereit(jetzt);
+          break;
+      }

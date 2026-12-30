@@ -280,22 +280,46 @@ display:
         case Bedienung::GESTOPPT:     // Restzeit
           it.seconds(b.rest_beim_stopp());
           break;
-        case Bedienung::EINSTELLEN:
+        case Bedienung::EINSTELLEN: {  // Zeit, unten Balken läuft bis zum Speichern ab
           it.seconds(b.gesamt());
+          const float rest = b.speichern_rest(jetzt);
+          if (rest >= 0.0f) {
+            const int n = (int) ceilf(rest * 8.0f);
+            for (int x = 0; x < n; x++)
+              it.draw_pixel_at(x, 7, display::COLOR_ON);
+          }
           break;
-        case Bedienung::BEREIT:       // Auswahl: nach dem Wechsel kurz als Ziffer, sonst atmende Blöcke
-          if (b.auswahl_anzeigen()) {
-            it.digit(3, 1, b.auswahl() + 1);
-          } else {
-            it.bereit(jetzt / 5 * 2);   // 2x2 in der Mitte, atmet; Zeit gestreckt: Periode 10 s statt 4 s
-            if (b.auswahl() == Bedienung::ZWEI) {  // 2 Tassen: zwei Blöcke statt einem
-              for (int y = 3; y <= 4; y++) {
-                for (int x = 3; x <= 4; x++)
-                  it.draw_pixel_at(x, y, display::COLOR_OFF);
+        }
+        case Bedienung::BEREIT: {     // Auswahl: ein bzw. zwei Blöcke, nach dem Wechsel kurz als Ziffer
+          const bool zwei = b.auswahl() == Bedienung::ZWEI;
+          auto bloecke = [&]() {        // 1 Tasse: Block in der Mitte, 2 Tassen: zwei Blöcke
+            for (int y = 3; y <= 4; y++) {
+              if (zwei) {
                 for (int x : {1, 2, 5, 6})
                   it.draw_pixel_at(x, y, display::COLOR_ON);
+              } else {
+                it.draw_pixel_at(3, y, display::COLOR_ON);
+                it.draw_pixel_at(4, y, display::COLOR_ON);
               }
+            }
+          };
+          const float lang = b.lang_fortschritt(jetzt);
+          if (lang >= 0.0f) {           // rechts gehalten: Balken füllt sich, voll = Zeitmenü
+            bloecke();                  // volle Helligkeit, kein Atmen
+            const int n = 1 + (int) (lang * 8.0f);
+            for (int x = 0; x < n && x < 8; x++)
+              it.draw_pixel_at(x, 7, display::COLOR_ON);
+          } else if (b.auswahl_anzeigen()) {
+            it.digit(3, 1, b.auswahl() + 1);
+          } else {
+            it.bereit(jetzt / 5 * 2);   // atmet, Zeit gestreckt: Periode 10 s statt 4 s
+            if (zwei) {                 // bereit() zeichnet einen Block in der Mitte, für 2 Tassen ersetzen
+              for (int y = 3; y <= 4; y++)
+                for (int x = 3; x <= 4; x++)
+                  it.draw_pixel_at(x, y, display::COLOR_OFF);
+              bloecke();
             }
           }
           break;
+        }
       }

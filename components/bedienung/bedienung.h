@@ -8,6 +8,7 @@
 // Einstellen:  links kürzer, rechts länger in 0,1-s-Schritten,
 //              gedrückt halten = 10 Schritte pro Sekunde,
 //              nach 5 s ohne Eingabe wird gespeichert, zurück zu Bereit
+// Balken:      lang_fortschritt() beim Halten rechts, speichern_rest() im Zeitmenü
 #pragma once
 #include <cstdint>
 
@@ -156,6 +157,23 @@ class Bedienung {
     return r > 0.0f ? r : 0.0f;
   }
   float rest_beim_stopp() const { return this->rest_beim_stopp_; }
+
+  // Fortschritt 0..1, solange rechts für das Zeitmenü gehalten wird, sonst -1
+  float lang_fortschritt(uint32_t jetzt) const {
+    if (this->zustand_ == MAHLT || this->zustand_ == EINSTELLEN || !this->unten_[RECHTS] || !this->scharf_[RECHTS] ||
+        this->unten_[LINKS])
+      return -1.0f;
+    const float f = (jetzt - this->seit_[RECHTS]) / (float) LANG_MS;
+    return f > 1.0f ? 1.0f : f;
+  }
+
+  // Im Zeitmenü: verbleibender Anteil 1..0 bis zum Speichern, solange kein Taster gedrückt ist, sonst -1
+  float speichern_rest(uint32_t jetzt) const {
+    if (this->zustand_ != EINSTELLEN || this->unten_[LINKS] || this->unten_[RECHTS])
+      return -1.0f;
+    const float r = 1.0f - (jetzt - this->eingabe_) / (float) SPEICHERN_MS;
+    return r > 0.0f ? r : 0.0f;
+  }
 
   // Einmal true, wenn neue Zeiten gespeichert werden sollen
   bool speichern_faellig() {
