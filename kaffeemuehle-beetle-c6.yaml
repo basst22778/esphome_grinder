@@ -8,7 +8,7 @@ substitutions:
   pin_taster_rechts: GPIO22
   pin_led_links: GPIO19     # über Vorwiderstand
   pin_led_rechts: GPIO20    # über Vorwiderstand
-  pin_ssr: GPIO23           # direkt an SSR +, SSR - an GND. HIGH = Mühle läuft
+  pin_ssr: GPIO23           # über NPN an SSR -, SSR + an 5 V. HIGH = Mühle läuft
 
 esphome:
   name: kaffeemuehle
@@ -30,10 +30,14 @@ esp32:
   flash_size: 4MB
   framework:
     type: esp-idf
+    advanced:
+      flash_chip: generic   # nur den nötigen Flash-Treiber, Vorschlag von ESPHome beim Start
 
 logger:
 api:
   reboot_timeout: 0s        # ohne Home Assistant nicht alle 15 min neu starten
+  encryption:
+    key: !secret kaffeemuehle__encryption_key   # Schlüssel nur in secrets.yaml, nicht im Repo
 ota:
   - platform: esphome
 wifi:
@@ -47,8 +51,10 @@ preferences:
 external_components:
   - source: github://basst22778/tm1460@main   # Display-Treiber, eigenes Repo
     components: [tm1640]
+    refresh: always         # neuen Stand von GitHub bei jedem Build holen
   - source: github://basst22778/esphome_grinder@main   # Bedienlogik (components/bedienung/bedienung.h)
     components: [bedienung]
+    refresh: always         # neuen Stand von GitHub bei jedem Build holen
 
 bedienung:                  # stellt die Bedienlogik für die Lambdas bereit
 

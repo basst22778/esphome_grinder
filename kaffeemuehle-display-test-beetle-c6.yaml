@@ -9,6 +9,8 @@ esp32:
   flash_size: 4MB
   framework:
     type: esp-idf
+    advanced:
+      flash_chip: generic   # nur den nötigen Flash-Treiber, Vorschlag von ESPHome beim Start
 
 logger:
 api:
@@ -21,6 +23,7 @@ wifi:
 external_components:
   - source: github://basst22778/tm1460@main   # Display-Treiber, eigenes Repo
     components: [tm1640]
+    refresh: always         # neuen Stand von GitHub bei jedem Build holen
 
 display:
   - platform: tm1640
