@@ -40,9 +40,7 @@ preferences:
   flash_write_interval: 1s  # geschrieben wird nur bei geänderten Werten
 
 external_components:
-  - source:
-      type: local
-      path: components
+  - source: github://basst22778/tm1460@main   # Display-Treiber, eigenes Repo
     components: [tm1640]
 
 globals:

@@ -19,9 +19,7 @@ wifi:
   password: !secret wifi_password
 
 external_components:
-  - source:
-      type: local
-      path: components
+  - source: github://basst22778/tm1460@main   # Display-Treiber, eigenes Repo
     components: [tm1640]
 
 display:
