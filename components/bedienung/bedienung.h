@@ -164,15 +164,15 @@ class Bedienung {
     return f;
   }
 
-  // Helligkeit der Taster-LED, 0 bis 1
+  // Helligkeit der Taster-LED, 0 bis 1: Mahlen links an, Einstellen beide blinken, sonst aus
   float led(uint8_t taste, uint32_t jetzt) const {
     switch (this->zustand_) {
       case MAHLT:  // Start/Stopp-Taste leuchtet, solange gemahlen wird
         return taste == LINKS ? 1.0f : 0.0f;
       case EINSTELLEN:  // beide blinken: Einstellmodus
         return (jetzt / 250) % 2 == 0 ? 1.0f : 0.0f;
-      default:
-        return 0.15f;
+      default:  // Ruhe: beide aus
+        return 0.0f;
     }
   }
 

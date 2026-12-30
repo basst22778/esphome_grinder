@@ -287,7 +287,7 @@ display:
           if (b.auswahl_anzeigen()) {
             it.digit(3, 1, b.auswahl() + 1);
           } else {
-            it.bereit(jetzt);           // 2x2 in der Mitte, setzt die atmende Helligkeit
+            it.bereit(jetzt / 5 * 2);   // 2x2 in der Mitte, atmet; Zeit gestreckt: Periode 10 s statt 4 s
             if (b.auswahl() == Bedienung::ZWEI) {  // 2 Tassen: zwei Blöcke statt einem
               for (int y = 3; y <= 4; y++) {
                 for (int x = 3; x <= 4; x++)
