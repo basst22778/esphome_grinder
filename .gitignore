@@ -2,3 +2,6 @@
 /secrets.yaml
 __pycache__/
 .DS_Store
+
+# Kopien von macOS/iCloud bei Sync-Konflikten, z. B. "datei 2.yaml"
+* [0-9].*
