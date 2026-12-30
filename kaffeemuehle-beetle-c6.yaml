@@ -41,6 +41,7 @@ api:
     key: !secret kaffeemuehle__encryption_key   # Schlüssel nur in secrets.yaml, nicht im Repo
 ota:
   - platform: esphome
+    encryption:
 wifi:
   ssid: !secret wifi_ssid
   password: !secret wifi_password
