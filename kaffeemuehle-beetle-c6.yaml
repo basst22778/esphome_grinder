@@ -6,8 +6,8 @@ substitutions:
   # Links und rechts aus Sicht des Nutzers, Taster vorn, Matrix dahinter
   pin_taster_links: GPIO21
   pin_taster_rechts: GPIO22
-  pin_led_links: GPIO19     # über Vorwiderstand
-  pin_led_rechts: GPIO20    # über Vorwiderstand
+  pin_led_links: GPIO20     # über 330 Ohm (Adern links/rechts sind getauscht verdrahtet)
+  pin_led_rechts: GPIO19    # über 330 Ohm
   pin_ssr: GPIO23           # über NPN an SSR -, SSR + an 5 V. HIGH = Mühle läuft
 
 esphome:
