@@ -1,6 +1,6 @@
 # Tastertest: Taster, Taster-LEDs und Anzeige. Das Mahlen wird nur simuliert.
 # Die Mühle wird hier bewusst noch NICHT geschaltet, es ist kein Relais-Pin eingerichtet.
-# Bedienung: siehe Kopf von bedienung.h
+# Bedienung: siehe Kopf von components/bedienung/bedienung.h
 substitutions:
   # Links und rechts aus Sicht des Nutzers, Taster vorn, Matrix dahinter
   pin_taster_links: GPIO21
@@ -11,8 +11,6 @@ substitutions:
 esphome:
   name: kaffeemuehle-test
   friendly_name: Kaffeemühle Test
-  includes:
-    - bedienung.h
   on_boot:
     priority: -100          # gespeicherte Zeiten sind dann geladen
     then:
@@ -42,6 +40,10 @@ preferences:
 external_components:
   - source: github://basst22778/tm1460@main   # Display-Treiber, eigenes Repo
     components: [tm1640]
+  - source: github://basst22778/esphome_grinder@main   # Bedienlogik (components/bedienung/bedienung.h)
+    components: [bedienung]
+
+bedienung:                  # stellt die Bedienlogik für die Lambdas bereit
 
 globals:
   # Mahlzeiten in Zehntelsekunden, bleiben nach dem Ausschalten erhalten
@@ -98,7 +100,7 @@ interval:
   - interval: 10ms
     then:
       - lambda: |-
-          auto &b = bedienung;  // aus bedienung.h
+          auto &b = bedienung;  // aus components/bedienung/bedienung.h
           const uint32_t jetzt = millis();
           b.takt(jetzt);
 
